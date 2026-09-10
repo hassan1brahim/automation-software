@@ -1,0 +1,208 @@
+"""Browser Interaction — the only module allowed to write to the page.
+
+Every entry point takes the current chapter_code and checks it against
+Config.allowed_chapter_codes before touching anything. This is the one
+non-negotiable safety property of the whole project: no write action reaches
+a chapter outside the approved sandbox, ever, regardless of what a solver or
+the orchestrator computed.
+"""
+import time
+
+from playwright.sync_api import Locator, Page
+
+from .config import Config, assert_in_scope
+from .detector import ActivityType
+from .solver.base import SolveResult
+
+
+def submit_multiple_choice(page: Page, chapter_code: str, cfg: Config, choice_text: str) -> None:
+    """CONFIRMED: no separate Submit button on participation MC — clicking the
+    row itself (.zb-radio-button, which wraps the input + label) triggers
+    grading. If a Challenge-mode MC turns out to need an explicit submit,
+    branch on detect_grading_mode() before calling this."""
+    assert_in_scope(chapter_code, cfg)
+    page.locator(".zb-radio-button", has_text=choice_text).first.click()
+
+
+def submit_multiple_choice_in(container: Locator, chapter_code: str, cfg: Config, choice_text: str) -> None:
+    """Container-scoped twin of submit_multiple_choice, for a page with more
+    than one question — clicks the matching choice row within THIS question
+    only, so it can't accidentally click a choice in a different question
+    that happens to share the same text (e.g. two True/False questions)."""
+    assert_in_scope(chapter_code, cfg)
+    container.locator(".zb-radio-button", has_text=choice_text).first.click()
+
+
+def fill_blank_inputs(page: Page, chapter_code: str, cfg: Config, value: str) -> None:
+    assert_in_scope(chapter_code, cfg)
+    page.locator("input.zb-blank").first.fill(value)
+    page.get_by_role("button", name="Submit").click()
+
+
+def reveal_short_answer(container: Locator) -> str:
+    """CONFIRMED: .show-answer-button reveals the correct answer text in
+    .forfeit-answer. Observed needing a second click on some instances
+    (likely a confirm step) rather than revealing on the first click every
+    time — retry once before giving up."""
+    show_button = container.get_by_role("button", name="Show answer")
+    show_button.click()
+    answer_el = container.locator(".forfeit-answer")
+    try:
+        answer_el.wait_for(state="visible", timeout=3000)
+    except Exception:
+        show_button.click()
+        answer_el.wait_for(state="visible", timeout=5000)
+    return answer_el.first.inner_text().strip()
+
+
+def submit_short_answer_in(container: Locator, chapter_code: str, cfg: Config, value: str) -> None:
+    """CONFIRMED markup: input.zb-input is the answer field, .check-button
+    submits it (aria/text "Check")."""
+    assert_in_scope(chapter_code, cfg)
+    container.locator("input.zb-input").first.fill(value)
+    container.get_by_role("button", name="Check").click()
+
+
+# CONFIRMED 2026-09-10 via live DOM dump (3.1.1 and 3.1.3): the bare
+# ".animation-player-content-resource" class is worn by BOTH the outer
+# activity card ("... interactive-activity-container large participation")
+# AND its own nested player widget ("content-resource ... overflow-auto"),
+# both sharing the same content_resource_id. nth()-indexing over that
+# selector interleaves the two, so every animation was being processed
+# twice: once via the outer card (succeeds), once via the now-already-
+# completed inner widget (its start-button is gone, so this 15s-timeouts).
+# ".content-resource.animation-player-content-resource" matches only the
+# real inner widget, one per activity.
+ANIMATION_CONTAINER_SELECTOR = ".content-resource.animation-player-content-resource"
+
+
+def play_animation_in(page: Page, container: Locator, chapter_code: str, cfg: Config,
+                       use_2x_speed: bool = True, timeout_s: float = 60.0) -> bool:
+    """CONFIRMED control flow for a zyBooks Animation participation activity
+    (e.g. "2.1.4: A first program in Python" — a step-through demo, no
+    answer to compute):
+
+        1. check input.zb-checkbox-input  (2x speed)
+        2. click button[aria-label="Start"]
+        3. the Play control (button[aria-label="Play"]) cycles through three
+           icon states on its inner div:
+             - "play-button"               idle, click it to advance
+             - "play-button bounce"        idle (bounce is just an attention cue)
+             - "pause-button"              currently auto-playing — don't click,
+                                            just wait for it to finish the step
+             - "play-button rotate-180"    finished — stop
+
+    CONFIRMED via devtools: each Animation activity is wrapped in its own
+    `.animation-player-content-resource` container (a DIFFERENT outer
+    wrapper than MC's `.question-set-question`), so `container` scopes every
+    lookup to one specific instance rather than indexing into a page-wide
+    button.start-button locator. That page-wide count plateaued at 2 despite
+    the page being fully scrolled and rendered — this container's inner
+    widget content most likely populates slightly after its outer shell
+    mounts, and scoping + waiting per-container sidesteps that regardless of
+    the exact cause.
+
+    Returns True if it reached the finished state before timeout_s, False
+    otherwise (logged as an incomplete run, not a crash).
+    """
+    assert_in_scope(chapter_code, cfg)
+
+    container.scroll_into_view_if_needed()
+
+    start_button = container.locator("button.start-button")
+    start_button.wait_for(state="visible", timeout=15_000)
+
+    checkbox = container.locator("input.zb-checkbox-input")
+    if use_2x_speed and checkbox.count() > 0:
+        checkbox.first.check()
+
+    start_button.click()
+
+    play_button = container.get_by_role("button", name="Play")
+    play_button.wait_for(state="visible", timeout=15_000)
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        icon = play_button.locator("div").first
+        classes = icon.get_attribute("class") or ""
+        if "rotate-180" in classes:
+            return True
+        if "pause-button" in classes:
+            page.wait_for_timeout(300)  # auto-playing; poll rather than click
+            continue
+        play_button.click()
+        page.wait_for_timeout(200)
+
+    return False
+
+
+MATCHING_CONTAINER_SELECTOR = ".zb-sortable"
+
+
+def drag_term_into_bucket(page: Page, container: Locator, chapter_code: str, cfg: Config,
+                           term_text: str, bucket: Locator) -> None:
+    """CONFIRMED markup: .zb-sortable-item.definition-match-term are the
+    draggable terms; .zb-sortable-container.term-bucket (the class also
+    includes "zb-sortable-container-replace", implying a new drop replaces
+    whatever was already there — convenient for retries, no need to remove
+    a wrong term first) are the per-row drop targets.
+
+    Uses manual mouse choreography rather than Locator.drag_to() — ZyBooks'
+    sortable widget is Ember-based and almost certainly pointer/mouse-event
+    driven rather than native HTML5 drag-and-drop, which drag_to()'s
+    dragstart/drop event simulation doesn't reliably trigger. A real
+    mousedown -> incremental mousemove -> mouseup sequence is what a
+    pointer-based drag library actually listens for.
+    """
+    assert_in_scope(chapter_code, cfg)
+
+    term = container.locator(".zb-sortable-item.definition-match-term", has_text=term_text).first
+    term.scroll_into_view_if_needed()
+    bucket.scroll_into_view_if_needed()
+
+    term_box = term.bounding_box()
+    bucket_box = bucket.bounding_box()
+    if not term_box or not bucket_box:
+        raise RuntimeError(f"Could not get a bounding box for term {term_text!r} or its target bucket")
+
+    start_x = term_box["x"] + term_box["width"] / 2
+    start_y = term_box["y"] + term_box["height"] / 2
+    end_x = bucket_box["x"] + bucket_box["width"] / 2
+    end_y = bucket_box["y"] + bucket_box["height"] / 2
+
+    page.mouse.move(start_x, start_y)
+    page.mouse.down()
+    # Several intermediate steps so the drag library's pointermove/dragover
+    # handlers actually register the hover state, not just a single jump —
+    # most drag libraries need this to recognize a valid drop target.
+    steps = 8
+    for i in range(1, steps + 1):
+        page.mouse.move(
+            start_x + (end_x - start_x) * i / steps,
+            start_y + (end_y - start_y) * i / steps,
+        )
+        page.wait_for_timeout(30)
+    page.wait_for_timeout(100)
+    page.mouse.up()
+
+
+def submit_code(page: Page, chapter_code: str, cfg: Config, code: str) -> None:
+    assert_in_scope(chapter_code, cfg)
+    editor = page.locator(".CodeMirror, .monaco-editor").first
+    editor.click()
+    page.keyboard.press("Control+A")
+    page.keyboard.type(code)
+    page.get_by_role("button", name="Run").click()
+
+
+_DISPATCH = {
+    ActivityType.MULTIPLE_CHOICE: lambda page, code, cfg, r: submit_multiple_choice(page, code, cfg, r.proposed_answer),
+    ActivityType.FILL_IN_BLANK: lambda page, code, cfg, r: fill_blank_inputs(page, code, cfg, r.proposed_answer),
+    ActivityType.CODING: lambda page, code, cfg, r: submit_code(page, code, cfg, r.proposed_answer),
+}
+
+
+def apply_result(page: Page, activity_type: ActivityType, chapter_code: str, cfg: Config, result: SolveResult) -> None:
+    handler = _DISPATCH.get(activity_type)
+    if handler is None:
+        raise NotImplementedError(f"No interaction handler for {activity_type}")
+    handler(page, chapter_code, cfg, result)

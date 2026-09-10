@@ -1,0 +1,7 @@
+playwright>=1.47
+openai>=1.40      # DeepSeek's API is OpenAI-compatible; used with base_url override
+pandas>=2.2
+python-dotenv>=1.0
+pytest>=8.0
+matplotlib>=3.9
+scikit-learn>=1.5
