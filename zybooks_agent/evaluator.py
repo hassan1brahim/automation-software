@@ -166,6 +166,15 @@ def read_matching_row_result(row: Locator) -> str:
 _COMPLETION_LABEL_RE = re.compile(r"^([\d.]+)\s+(\d+)\s+out of\s+(\d+)$")
 
 
+class CompletionSummaryUnavailable(RuntimeError):
+    """ZyBooks' completion panel could not be read.
+
+    Distinct from "read it, and nothing has been earned". Raised so that a
+    BROKEN read cannot be mistaken for a real zero, which is the same
+    mistake as treating an empty .zb-explanation as absence of credit.
+    """
+
+
 def read_completion_summary(page: Page) -> dict:
     """CONFIRMED markup: a 'Completion details' button (aria text "Completion
     details") expands a panel of `.activity-type-info-container` blocks (one
@@ -178,14 +187,49 @@ def read_completion_summary(page: Page) -> dict:
     the right thing to cross-check the agent's own `result` field against,
     and a much better way to tell "already done" from "not yet attempted"
     than inferring it from DOM shape. Returns
-    {activity_number: {"earned": int, "possible": int, "type": str}}."""
+    {activity_number: {"earned": int, "possible": int, "type": str}}.
+
+    Raises CompletionSummaryUnavailable when the markup this depends on is
+    missing or has changed shape. It used to return {} in that case, which
+    made a broken read look exactly like a section where nothing had been
+    earned: on 3.2 and 3.3 (2026-09-11) the panel was simply not on the page
+    and the run printed "0 activities" and exited 0, while seven activities
+    sat incomplete. The agent's own counts were then the only signal, and an
+    agent grading its own homework is precisely what this function exists to
+    prevent. Fail loudly instead — the caller cannot verify anything without
+    it, and silence let that pass unnoticed for two whole sections.
+    """
+    # The cookie-consent overlay sits above the expand control and swallows
+    # the click, which costs a 30s timeout and then reads as "no panel".
+    # Confirmed 2026-09-11: a fresh context on 3.3 failed exactly this way.
+    page.evaluate(
+        "() => document.querySelectorAll('.osano-cm-window, .osano-cm-dialog')"
+        "        .forEach((el) => el.remove())"
+    )
+
+    # Only click when present: the panel may already be expanded, in which
+    # case an absent button is not itself evidence of anything.
     expand_button = page.get_by_role("button", name="Completion details")
     if expand_button.count() > 0:
         expand_button.first.click()
-        page.wait_for_timeout(300)
+        # Wait for the panel to actually render rather than guessing. The old
+        # fixed 300ms was sometimes shorter than the expand animation, which
+        # produced an empty read on a page whose panel was perfectly fine.
+        try:
+            page.locator(".activity-type-info-container").first.wait_for(timeout=5_000)
+        except Exception:
+            pass
+
+    sections = page.locator(".activity-type-info-container")
+    if sections.count() == 0:
+        raise CompletionSummaryUnavailable(
+            "no .activity-type-info-container on the page"
+            + ("" if expand_button.count() > 0
+               else " (and no 'Completion details' button to expand one)")
+            + " — the confirmed completion markup is absent or has been renamed"
+        )
 
     summary = {}
-    sections = page.locator(".activity-type-info-container")
     for i in range(sections.count()):
         section = sections.nth(i)
         header_text = section.locator(".activity-type-header").inner_text().strip().lower()
@@ -204,4 +248,13 @@ def read_completion_summary(page: Page) -> dict:
                 number, earned, possible = m.groups()
                 summary[number] = {"earned": int(earned), "possible": int(possible), "type": activity_kind}
 
+    if not summary:
+        # The panel exists but nothing inside it parsed. A real section always
+        # lists its activities, so this is a changed aria-label format, not a
+        # section with no activities in it.
+        raise CompletionSummaryUnavailable(
+            f"{sections.count()} completion container(s) found but no "
+            f"'<number> <earned> out of <possible>' labels parsed — the "
+            f"aria-label format has changed"
+        )
     return summary
