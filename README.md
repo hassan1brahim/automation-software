@@ -9,10 +9,22 @@ actually load-bearing.
 ## Scope guard (read this first)
 
 The sandbox chapter lives on the same platform/account as real coursework.
-`config.py` requires `ALLOWED_CHAPTER_CODES` to be set, and `interact.py`
-checks every write action against it. **Nothing in this codebase touches a
-chapter outside that list.** If you widen scope, widen it deliberately in
-`.env`, not by patching around the check.
+`config.py` requires `ALLOWED_CHAPTER_CODES` to be set, and before every write
+action `interact.py` reads the section the browser is **actually on** (parsed
+from `page.url`) and checks that. **Nothing in this codebase touches a chapter
+outside that list.** If you widen scope, widen it deliberately in `.env`, not
+by patching around the check.
+
+The guard reads the page rather than the `--chapter` argument because those
+two disagree exactly when it matters: a post-login redirect, an SPA
+re-render, a stale tab, a mistyped flag. An argument check passes in all four
+cases while the write lands somewhere it was never allowed (issue #2). It
+fails closed — a URL it cannot parse as a section is refused, never assumed
+safe.
+
+Known gap: the allowlist scopes chapters, not zybooks, so the same chapter
+code in a *different* zybook would pass. Same-book-only is the current
+assumption.
 
 ## Setup
 

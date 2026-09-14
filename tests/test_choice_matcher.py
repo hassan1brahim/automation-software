@@ -69,8 +69,23 @@ def test_empty_choice_never_clicks_an_arbitrary_row():
 
     cfg = Config(allowed_chapter_codes=["3.3"], deepseek_api_key=None,
                  deepseek_base_url="", db_path=":memory:")
+    # In scope on purpose: this test is about the empty-text refusal, and the
+    # scope guard deliberately runs FIRST, so an out-of-scope fake would raise
+    # ScopeError and prove nothing about choice_text.
     with pytest.raises(ValueError, match="empty choice_text"):
-        submit_multiple_choice_in(object(), "3.3", cfg, "")
+        submit_multiple_choice_in(_FakeContainer(3), "3.3", cfg, "")
+
+
+# The write helpers now resolve scope from the page they are about to write
+# to, so a fake container must expose one. `.page` is what Playwright Locators
+# expose, and it is what assert_page_in_scope reaches for.
+_BOOK = "https://learn.zybooks.com/zybook/RUTGERS01:198:439Fall2026"
+IN_SCOPE = f"{_BOOK}/chapter/3/section/3"      # 3.3, matches _cfg()
+OUT_OF_SCOPE = f"{_BOOK}/chapter/9/section/9"  # 9.9
+
+
+class _FakePage:
+    def __init__(self, url=IN_SCOPE): self.url = url
 
 
 class _FakeRows:
@@ -83,7 +98,7 @@ class _FakeRows:
 
 
 class _FakeContainer:
-    def __init__(self, n): self.rows=_FakeRows(n)
+    def __init__(self, n, url=IN_SCOPE): self.rows=_FakeRows(n); self.page=_FakePage(url)
     def locator(self, sel): return self.rows
 
 
@@ -114,12 +129,20 @@ def test_rejects_an_out_of_range_choice_index():
 
 
 def test_index_click_still_honours_the_scope_guard():
-    """The non-negotiable property must hold on the new path too."""
+    """The non-negotiable property must hold on the new path too.
+
+    Rewritten 2026-09-13 (#2): this used to pass "9.9" as the chapter_code
+    ARGUMENT, which proved only that a bad string was rejected — the browser
+    could have been anywhere. The scope now comes from the page, so the fake
+    is what must be out of scope, and chapter_code is deliberately the
+    in-scope value to prove the argument no longer gates anything."""
     import pytest
     from zybooks_agent.config import ScopeError
     from zybooks_agent.interact import submit_multiple_choice_at
+    c = _FakeContainer(3, url=OUT_OF_SCOPE)
     with pytest.raises(ScopeError):
-        submit_multiple_choice_at(_FakeContainer(3), "9.9", _cfg(), 0)
+        submit_multiple_choice_at(c, "3.3", _cfg(), 0)
+    assert c.rows.clicked is None, "refused after clicking, which is no refusal"
 
 
 class _FakeRow:
@@ -133,7 +156,8 @@ class _FakeRow:
 class _FakeIdContainer:
     """Records the selector it was asked for, so a test can assert the real
     CSS is used rather than a text match."""
-    def __init__(self, found=True): self.selector=None; self.row=_FakeRow(1 if found else 0)
+    def __init__(self, found=True, url=IN_SCOPE):
+        self.selector=None; self.row=_FakeRow(1 if found else 0); self.page=_FakePage(url)
     def locator(self, sel):
         self.selector=sel
         return self.row
@@ -164,8 +188,12 @@ def test_unmatched_label_id_raises_instead_of_clicking_nothing():
 
 
 def test_label_id_click_honours_the_scope_guard():
+    """See test_index_click_still_honours_the_scope_guard — the page is the
+    subject now, not the argument."""
     import pytest
     from zybooks_agent.config import ScopeError
     from zybooks_agent.interact import submit_multiple_choice_by_label_id
+    c = _FakeIdContainer(url=OUT_OF_SCOPE)
     with pytest.raises(ScopeError):
-        submit_multiple_choice_by_label_id(_FakeIdContainer(), "9.9", _cfg(), "abc")
+        submit_multiple_choice_by_label_id(c, "3.3", _cfg(), "abc")
+    assert not c.row.clicked, "refused after clicking, which is no refusal"
