@@ -68,9 +68,18 @@ def extract_multiple_choice_from(container: Locator) -> dict:
     .question-set-question element instead of the whole page."""
     prompt = container.locator(".question .setup .text").first.inner_text().strip()
     choice_rows = container.locator(".zb-radio-button")
-    choices = [choice_rows.nth(i).locator("label").inner_text().strip()
-               for i in range(choice_rows.count())]
-    return {"prompt": prompt, "choices": choices}
+    choices, choice_ids = [], []
+    for i in range(choice_rows.count()):
+        label = choice_rows.nth(i).locator("label")
+        choices.append(label.inner_text().strip())
+        # CONFIRMED 2026-09-11: each radio carries aria-labelledby pointing at
+        # its label's id, so the label id addresses one specific choice
+        # exactly. Captured here because it is the ONLY reliable handle: a
+        # MathML choice's innerText and textContent are different strings
+        # (see interact.submit_multiple_choice_by_label_id), so the text this
+        # function returns cannot be used to find the row again.
+        choice_ids.append(label.get_attribute("id"))
+    return {"prompt": prompt, "choices": choices, "choice_ids": choice_ids}
 
 
 def extract_matching_from(container: Locator) -> dict:

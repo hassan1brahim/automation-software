@@ -23,6 +23,7 @@ from .config import (
 from .detector import ActivityType, container_activity_type, detect_activity_type
 from .evaluator import (
     extract_explanation_text, extract_explanation_text_from, is_completed,
+    CompletionSummaryUnavailable,
     read_completion_summary, read_matching_row_result, read_result, read_result_in,
     wait_for_feedback, wait_for_feedback_in,
 )
@@ -30,6 +31,7 @@ from .extractor import extract, extract_matching_from, extract_multiple_choice_f
 from .interact import (
     ANIMATION_CONTAINER_SELECTOR, MATCHING_CONTAINER_SELECTOR, apply_result,
     drag_term_into_bucket, play_animation_in, reveal_short_answer,
+    submit_multiple_choice_at, submit_multiple_choice_by_label_id,
     submit_multiple_choice_in, submit_short_answer_in,
 )
 from .llm_client import make_client
@@ -82,14 +84,25 @@ def _solve_multiple_choice_with_retry(page, question, solver, chapter_code, cfg)
 def _solve_mc_container_with_retry(container, question, solver, chapter_code, cfg):
     """Same retry behavior as _solve_multiple_choice_with_retry, scoped to
     one question container instead of the whole page."""
-    remaining = list(question["choices"])
+    all_choices = list(question["choices"])
+    choice_ids = list(question.get("choice_ids") or [])
+    remaining = list(all_choices)
     attempts = 0
     result = outcome = None
 
     while remaining:
         attempts += 1
         result = solver.solve({**question, "choices": remaining})
-        submit_multiple_choice_in(container, chapter_code, cfg, result.proposed_answer)
+        # Address the choice by its label id, never by text: a MathML choice's
+        # extracted text and its matchable text are different strings entirely
+        # (see submit_multiple_choice_by_label_id). Fall back to position only
+        # if the markup ever stops carrying ids.
+        picked = all_choices.index(result.proposed_answer)
+        label_id = choice_ids[picked] if picked < len(choice_ids) else None
+        if label_id:
+            submit_multiple_choice_by_label_id(container, chapter_code, cfg, label_id)
+        else:
+            submit_multiple_choice_at(container, chapter_code, cfg, picked)
         wait_for_feedback_in(container)
         outcome = read_result_in(container)
         if outcome == "correct":
@@ -598,6 +611,39 @@ def main():
         try:
             summary = read_completion_summary(page)
             print(f"ZyBooks completion summary ({len(summary)} activities): {summary}")
+            # Participation is the only thing this agent drives; Challenge
+            # activities are deliberately out of scope, so their 0/N rows are
+            # expected and must not be reported as the agent falling short.
+            participation = {k: v for k, v in summary.items()
+                             if v["type"] == "participation"}
+            challenge = {k: v for k, v in summary.items() if v["type"] == "challenge"}
+            if not participation:
+                # CONFIRMED 2026-09-11 on this zybook: the panel lists Challenge
+                # rows only, chapter-wide. So it verifies nothing about the work
+                # the agent actually did, and saying so is the honest outcome.
+                print("[WARN] ZyBooks' panel lists NO participation activities "
+                      f"({len(challenge)} challenge row(s) only), so it does not "
+                      "verify the participation work reported above.")
+            else:
+                short = {k: v for k, v in participation.items()
+                         if v["earned"] < v["possible"]}
+                if short:
+                    print(f"[WARN] {len(short)} participation activity(ies) still "
+                          f"incomplete per ZyBooks itself: {short}")
+                else:
+                    print(f"[ok] All {len(participation)} participation activity(ies) "
+                          "confirmed complete by ZyBooks.")
+            if challenge:
+                print(f"[info] {len(challenge)} challenge activity(ies) present "
+                      "(out of scope, not attempted).")
+        except CompletionSummaryUnavailable as e:
+            # The counts printed above are the agent's own report. Without the
+            # panel there is nothing independent to check them against, so say
+            # so rather than letting an exit-0 run read as a clean sweep.
+            print(f"[WARN] GROUND TRUTH UNAVAILABLE: {e}")
+            print("[WARN] The totals above are the agent's OWN report and are UNVERIFIED — "
+                  "ZyBooks' record could not be read, so 'completed' here means "
+                  "'this agent believes it completed'.")
         except Exception as e:
             print(f"[warn] could not read completion summary: {type(e).__name__}: {e}")
 
