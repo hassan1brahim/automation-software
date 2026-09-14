@@ -1,16 +1,20 @@
 """Browser Interaction — the only module allowed to write to the page.
 
-Every entry point takes the current chapter_code and checks it against
-Config.allowed_chapter_codes before touching anything. This is the one
-non-negotiable safety property of the whole project: no write action reaches
-a chapter outside the approved sandbox, ever, regardless of what a solver or
-the orchestrator computed.
+Every entry point resolves the section the BROWSER IS ACTUALLY ON (from
+page.url) and checks that against Config.allowed_chapter_codes before
+touching anything. This is the one non-negotiable safety property of the
+whole project: no write action reaches a chapter outside the approved
+sandbox, ever, regardless of what a solver or the orchestrator computed.
+
+The chapter_code parameters are retained for logging and error messages only.
+They are what the CALLER believed; they no longer gate anything, because a
+caller's belief is exactly what fails when the page moves on its own.
 """
 import time
 
 from playwright.sync_api import Locator, Page
 
-from .config import Config, assert_in_scope
+from .config import Config, assert_page_in_scope
 from .detector import ActivityType
 from .solver.base import SolveResult
 
@@ -20,7 +24,7 @@ def submit_multiple_choice(page: Page, chapter_code: str, cfg: Config, choice_te
     row itself (.zb-radio-button, which wraps the input + label) triggers
     grading. If a Challenge-mode MC turns out to need an explicit submit,
     branch on detect_grading_mode() before calling this."""
-    assert_in_scope(chapter_code, cfg)
+    assert_page_in_scope(page, cfg)
     page.locator(".zb-radio-button", has_text=choice_text).first.click()
 
 
@@ -29,12 +33,12 @@ def submit_multiple_choice_in(container: Locator, chapter_code: str, cfg: Config
     than one question — clicks the matching choice row within THIS question
     only, so it can't accidentally click a choice in a different question
     that happens to share the same text (e.g. two True/False questions)."""
-    assert_in_scope(chapter_code, cfg)
+    assert_page_in_scope(container, cfg)
     container.locator(".zb-radio-button", has_text=choice_text).first.click()
 
 
 def fill_blank_inputs(page: Page, chapter_code: str, cfg: Config, value: str) -> None:
-    assert_in_scope(chapter_code, cfg)
+    assert_page_in_scope(page, cfg)
     page.locator("input.zb-blank").first.fill(value)
     page.get_by_role("button", name="Submit").click()
 
@@ -58,7 +62,7 @@ def reveal_short_answer(container: Locator) -> str:
 def submit_short_answer_in(container: Locator, chapter_code: str, cfg: Config, value: str) -> None:
     """CONFIRMED markup: input.zb-input is the answer field, .check-button
     submits it (aria/text "Check")."""
-    assert_in_scope(chapter_code, cfg)
+    assert_page_in_scope(container, cfg)
     container.locator("input.zb-input").first.fill(value)
     container.get_by_role("button", name="Check").click()
 
@@ -105,7 +109,7 @@ def play_animation_in(page: Page, container: Locator, chapter_code: str, cfg: Co
     Returns True if it reached the finished state before timeout_s, False
     otherwise (logged as an incomplete run, not a crash).
     """
-    assert_in_scope(chapter_code, cfg)
+    assert_page_in_scope(page, cfg)
 
     container.scroll_into_view_if_needed()
 
@@ -153,7 +157,7 @@ def drag_term_into_bucket(page: Page, container: Locator, chapter_code: str, cfg
     mousedown -> incremental mousemove -> mouseup sequence is what a
     pointer-based drag library actually listens for.
     """
-    assert_in_scope(chapter_code, cfg)
+    assert_page_in_scope(page, cfg)
 
     term = container.locator(".zb-sortable-item.definition-match-term", has_text=term_text).first
     term.scroll_into_view_if_needed()
@@ -186,7 +190,7 @@ def drag_term_into_bucket(page: Page, container: Locator, chapter_code: str, cfg
 
 
 def submit_code(page: Page, chapter_code: str, cfg: Config, code: str) -> None:
-    assert_in_scope(chapter_code, cfg)
+    assert_page_in_scope(page, cfg)
     editor = page.locator(".CodeMirror, .monaco-editor").first
     editor.click()
     page.keyboard.press("Control+A")
@@ -202,6 +206,10 @@ _DISPATCH = {
 
 
 def apply_result(page: Page, activity_type: ActivityType, chapter_code: str, cfg: Config, result: SolveResult) -> None:
+    # Every handler below re-checks the page itself, so this is belt and
+    # braces — but it keeps one rule with no exceptions: anything in this
+    # module that takes `cfg` verifies where it is before it does anything.
+    assert_page_in_scope(page, cfg)
     handler = _DISPATCH.get(activity_type)
     if handler is None:
         raise NotImplementedError(f"No interaction handler for {activity_type}")

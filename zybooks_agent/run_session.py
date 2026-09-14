@@ -16,7 +16,10 @@ from pathlib import Path
 
 from playwright.sync_api import sync_playwright
 
-from .config import get_config, assert_in_scope
+from .config import (
+    ScopeError, assert_in_scope, assert_page_in_scope, get_config,
+    section_code_from_url,
+)
 from .detector import ActivityType, container_activity_type, detect_activity_type
 from .evaluator import (
     extract_explanation_text, extract_explanation_text_from, is_completed,
@@ -184,7 +187,9 @@ def run_page(page, chapter_code: str, cfg, log: AttemptLog, session_id: str, cli
     Grows the container list on the fly via _wait_for_nth_mounted rather
     than snapshotting once up front, for the same lazy-mount reason
     documented there."""
-    assert_in_scope(chapter_code, cfg)
+    # Guard, and then ADOPT what the page says: every Attempt logged below
+    # is labelled with the section actually open, not the one assumed (#3).
+    chapter_code = assert_page_in_scope(page, cfg)
     solvers = build_solvers(page, client)
     solved = 0
     idx = 0
@@ -261,7 +266,9 @@ def run_animations(page, chapter_code: str, cfg, log: AttemptLog, session_id: st
     Animation widget — not button.start-button directly, whose page-wide
     count plateaued well short of the true total on a live run despite the
     page being fully scrolled and rendered."""
-    assert_in_scope(chapter_code, cfg)
+    # Guard, and then ADOPT what the page says: every Attempt logged below
+    # is labelled with the section actually open, not the one assumed (#3).
+    chapter_code = assert_page_in_scope(page, cfg)
     completed = 0
     i = 0
 
@@ -380,7 +387,9 @@ def run_matching(page, chapter_code: str, cfg, log: AttemptLog, session_id: str,
     definition-row is graded independently by ZyBooks (CONFIRMED), so each
     row gets logged as its own Attempt — same granularity as one MC
     question, since that's genuinely what's being scored."""
-    assert_in_scope(chapter_code, cfg)
+    # Guard, and then ADOPT what the page says: every Attempt logged below
+    # is labelled with the section actually open, not the one assumed (#3).
+    chapter_code = assert_page_in_scope(page, cfg)
     solver = build_solvers(page, client)[ActivityType.MATCHING]
     completed = 0
     i = 0
@@ -422,7 +431,9 @@ def run_matching(page, chapter_code: str, cfg, log: AttemptLog, session_id: str,
 
 
 def run_one(page, chapter_code: str, cfg, log: AttemptLog, session_id: str, client) -> None:
-    assert_in_scope(chapter_code, cfg)
+    # Guard, and then ADOPT what the page says: every Attempt logged below
+    # is labelled with the section actually open, not the one assumed (#3).
+    chapter_code = assert_page_in_scope(page, cfg)
 
     t0 = time.monotonic()
     activity_type = detect_activity_type(page)
@@ -497,7 +508,23 @@ def main():
     args = parser.parse_args()
 
     cfg = get_config()
-    assert_in_scope(args.chapter, cfg)  # fail fast, before opening a browser
+    # Fail fast, before opening a browser: the typed chapter must be in
+    # scope, --url must name a section, and the two must agree. The real
+    # guard still runs against the live page before every write — this just
+    # catches an obvious mistake without spending a login on it.
+    assert_in_scope(args.chapter, cfg)
+    url_code = section_code_from_url(args.url)
+    if url_code is None:
+        raise ScopeError(
+            f"--url does not look like a ZyBooks section URL, so its section "
+            f"cannot be identified: {args.url!r}"
+        )
+    assert_in_scope(url_code, cfg)
+    if url_code != args.chapter:
+        raise ScopeError(
+            f"--chapter {args.chapter!r} disagrees with --url, which points at "
+            f"section {url_code!r}. Refusing to guess which one you meant."
+        )
 
     try:
         client = make_client(cfg)
