@@ -16,7 +16,7 @@ CREATE TABLE IF NOT EXISTS attempts (
     strategy TEXT,
     model_tool TEXT,
     proposed_answer TEXT,
-    result TEXT,                 -- correct | incorrect | error | unknown
+    result TEXT,                 -- correct | incorrect | error | unknown | pre_completed
     attempts INTEGER,
     response_time_ms INTEGER,
     confidence REAL,
