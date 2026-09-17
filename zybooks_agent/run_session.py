@@ -23,6 +23,7 @@ from .config import (
 from .detector import ActivityType, container_activity_type, detect_activity_type
 from .evaluator import (
     extract_explanation_text, extract_explanation_text_from, is_completed,
+    is_completed_in,
     CompletionSummaryUnavailable,
     read_completion_summary, read_matching_row_result, read_result, read_result_in,
     wait_for_feedback, wait_for_feedback_in,
@@ -89,6 +90,10 @@ def _solve_mc_container_with_retry(container, question, solver, chapter_code, cf
     remaining = list(all_choices)
     attempts = 0
     result = outcome = None
+    # Read completion state ONCE, before the first click. After a click the
+    # chevron cannot distinguish "this attempt earned credit" from "credit
+    # was already there", and on a re-run it is always already there.
+    was_completed_before = is_completed_in(container)
 
     while remaining:
         attempts += 1
@@ -103,8 +108,8 @@ def _solve_mc_container_with_retry(container, question, solver, chapter_code, cf
             submit_multiple_choice_by_label_id(container, chapter_code, cfg, label_id)
         else:
             submit_multiple_choice_at(container, chapter_code, cfg, picked)
-        wait_for_feedback_in(container)
-        outcome = read_result_in(container)
+        wait_for_feedback_in(container, was_completed_before=was_completed_before)
+        outcome = read_result_in(container, was_completed_before=was_completed_before)
         if outcome == "correct":
             break
         remaining = [c for c in remaining if c != result.proposed_answer]
@@ -218,6 +223,28 @@ def run_page(page, chapter_code: str, cfg, log: AttemptLog, session_id: str, cli
                 question_type=activity_type.value, result="unknown",
                 error_type="reasoning" if activity_type != ActivityType.UNKNOWN else "extraction",
                 raw_meta={"index": idx, "reason": "batch mode only solves multiple_choice/short_answer so far"},
+            ))
+            idx += 1
+            continue
+
+        # Already credited on arrival? Don't touch it. There is nothing to
+        # gain — participation credit is not revoked and not re-earned — and
+        # everything to lose: a click can only put a wrong answer on the
+        # student's screen, and the stale chevron then reports it as
+        # "correct" (see evaluator.read_result_in). Logged rather than
+        # silently passed over, so the row count still accounts for every
+        # question the page held.
+        try:
+            already_complete = is_completed_in(container)
+        except Exception:
+            already_complete = False
+        if already_complete:
+            log.record(Attempt(
+                session_id=session_id, chapter_code=chapter_code,
+                question_type=activity_type.value, result="pre_completed",
+                attempts=0, response_time_ms=0, answer_source=None,
+                raw_meta={"index": idx,
+                          "reason": "already complete on arrival — not attempted"},
             ))
             idx += 1
             continue

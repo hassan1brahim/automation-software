@@ -80,7 +80,7 @@ def is_completed_in(container: Locator) -> bool:
     return (chevron.first.get_attribute("aria-label") or "") == "Question completed"
 
 
-def read_result_in(container: Locator) -> str:
+def read_result_in(container: Locator, was_completed_before: bool = False) -> str:
     """Container-scoped twin of read_result — .zb-explanation is a direct
     sibling of .question inside .question-set-question (confirmed markup),
     so scoping to the container correctly isolates one question's feedback
@@ -104,20 +104,38 @@ def read_result_in(container: Locator) -> str:
     # run_session.py burns every remaining choice on a question already
     # graded, and still logs "unknown" at the end. Falling back to the
     # chevron means: once ZyBooks marks it done, stop and take the credit.
-    if is_completed_in(container):
+    #
+    # ⚠️ ONLY when the question was NOT already complete on arrival.
+    # CONFIRMED 2026-09-17 (3.2, re-run of an already-credited section): the
+    # chevron records that credit was earned AT SOME POINT, not that THIS
+    # attempt earned it. On a re-run every chevron is already set from the
+    # previous session, so this fallback reported "correct" for 16 answers
+    # the user watched ZyBooks mark Incorrect on screen — and the retry loop
+    # broke on that "correct" without ever trying another choice.
+    # Pre-existing credit is not evidence about the attempt just made.
+    if not was_completed_before and is_completed_in(container):
         return "correct"
     return "unknown"
 
 
-def wait_for_feedback_in(container: Locator, timeout_ms: int = 3000) -> None:
+def wait_for_feedback_in(container: Locator, timeout_ms: int = 3000,
+                          was_completed_before: bool = False) -> None:
     """Races the explanation panel against the container-scoped completion
     chevron — see read_result_in's is_completed_in fallback for why a
-    question can finish grading with no explanation text at all."""
+    question can finish grading with no explanation text at all.
+
+    ⚠️ The chevron is only a valid half of that race when the question was
+    NOT already complete on arrival. An already-set chevron is in the DOM
+    before the click, so .first.wait_for() returns INSTANTLY and the caller
+    reads .zb-explanation before ZyBooks has rendered this attempt's
+    verdict — the 2026-09-17 re-run averaged 326ms per question against
+    ~900ms on fresh sections, i.e. it never waited for grading at all.
+    When the question arrived complete, wait on the explanation only."""
+    selector = ".zb-explanation.has-explanation"
+    if not was_completed_before:
+        selector += ", .question-chevron.zb-chevron[aria-label='Question completed']"
     try:
-        container.locator(
-            ".zb-explanation.has-explanation, "
-            ".question-chevron.zb-chevron[aria-label='Question completed']"
-        ).first.wait_for(timeout=timeout_ms)
+        container.locator(selector).first.wait_for(timeout=timeout_ms)
     except Exception:
         pass
 
