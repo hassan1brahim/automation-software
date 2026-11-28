@@ -1,0 +1,6 @@
+.env
+.DS_Store
+quiz_answers.txt
+auth_state.json
+logs/
+*.log

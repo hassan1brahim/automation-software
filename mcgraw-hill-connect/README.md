@@ -46,8 +46,8 @@ The requirements.txt includes:
 
 1. Clone the repository:
 ```bash
-git clone https://github.com/hassan1brahim/McGrawHill-Solver.git
-cd McGrawHill-Solver
+git clone https://github.com/hassan1brahim/automation-software.git
+cd automation-software/mcgraw-hill-connect
 ```
 
 2. Install required packages:
@@ -134,12 +134,12 @@ Answer: True
 - ChromeDriver version is automatically managed by webdriver-manager
 - The script handles session recovery if the browser crashes
 - Confidence buttons are clicked automatically when available
-- Add `quiz_answers.txt` to `.gitignore` to avoid committing your quiz data
+- `quiz_answers.txt` is git-ignored: never commit it (publisher content)
 - Perfect for generating study materials from practice quizzes
 
 ## File Structure
 ```
-McGrawHill-Solver/
+mcgraw-hill-connect/
 ├── test.ipynb              # Main Jupyter notebook
 ├── requirements.txt        # Python dependencies
 ├── README.md              # This file
@@ -162,8 +162,8 @@ McGrawHill-Solver/
 
 ## License
 
-MIT License - Feel free to use and modify as needed.
+MIT, see [`../LICENSE`](../LICENSE).
 
 ## Disclaimer
 
-This tool is for educational purposes and creating study materials. Use responsibly and in accordance with your institution's academic integrity policies. The purpose is to help generate revision notes from practice quizzes, not to cheat on graded assessments.
+This tool is for educational purposes and creating study materials. Use responsibly and in accordance with your institution's academic integrity policies. The purpose is to help generate revision notes from practice quizzes, not to cheat on graded assessments. Not affiliated with or endorsed by McGraw Hill.
